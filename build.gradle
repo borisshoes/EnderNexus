@@ -32,6 +32,10 @@ repositories {
             includeGroup "maven.modrinth"
         }
     }
+    maven {
+        name = "Boris Maven"
+        url = "https://maven.borisshoes.net/releases"
+    }
 }
 
 dependencies {
@@ -40,9 +44,10 @@ dependencies {
     implementation "net.fabricmc:fabric-loader:${project.loader_version}"
     implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
 
-    implementation "carpet:fabric-carpet:${project.carpet_version}"
+    //implementation "carpet:fabric-carpet:${project.carpet_version}"
+    implementation("com.github.gnembon:fabric-carpet:v26.3")
 
-    include(implementation("maven.modrinth:boris-lib:${project.borislib_maven_version}"))
+    include(implementation("net.borisshoes:BorisLib:${project.borislib_version}"))
     include(implementation("eu.pb4:sgui:${project.sgui_version}"))
     include(implementation("eu.pb4:polymer-core:${project.polymer_version}"))
     include(implementation("eu.pb4:polymer-blocks:${project.polymer_version}"))
@@ -58,14 +63,14 @@ processResources {
     inputs.property "version", project.version
     inputs.property "minecraft_version", project.minecraft_version
     inputs.property "loader_version", project.loader_version
-    inputs.property "borislib_mod_version", project.borislib_mod_version
+    inputs.property "borislib_version", project.borislib_version
     filteringCharset "UTF-8"
 
     filesMatching("fabric.mod.json") {
         expand "version": project.version,
                 "minecraft_version": project.minecraft_version,
                 "loader_version": project.loader_version,
-                "borislib_mod_version": project.borislib_mod_version
+                "borislib_version": project.borislib_version
     }
 }
 
@@ -101,16 +106,18 @@ jar {
 // configure the maven publication
 publishing {
     publications {
-        mavenJava(MavenPublication) {
+        create("mavenJava", MavenPublication) {
             from components.java
         }
     }
-
-    // See https://docs.gradle.org/current/userguide/publishing_maven.html for information on how to set up publishing.
     repositories {
-        // Add repositories to publish to here.
-        // Notice: This block does NOT have the same function as the block in the top level.
-        // The repositories here will be used for publishing your artifact, not for
-        // retrieving dependencies.
+        maven {
+            name = "borisMaven"
+            url = "https://maven.borisshoes.net/releases"
+            credentials {
+                username = System.getenv("MAVEN_NAME")
+                password = System.getenv("MAVEN_SECRET")
+            }
+        }
     }
 }
