@@ -140,7 +140,23 @@ class WarpsStorageTest {
       broken.putString("name", "broken");
       tag.getListOrEmpty("warps").add(broken);
       assertEquals(3, tag.getListOrEmpty("warps").size());
-      assertEquals(Set.of(SPAWN, NETHER_HUB), read(tag).getWarps());
+      WarpsStorage loaded = read(tag);
+      assertEquals(Set.of(SPAWN, NETHER_HUB), loaded.getWarps());
+      // The broken entry is written back unchanged instead of being dropped by the next save
+      ListTag saved = write(loaded).getListOrEmpty("warps");
+      assertEquals(3, saved.size());
+      assertTrue(saved.contains(broken));
+      assertEquals(Set.of(SPAWN, NETHER_HUB), read(write(loaded)).getWarps());
+   }
+
+   @Test
+   void changesMarkTheStorageDirty(){
+      WarpsStorage storage = new WarpsStorage();
+      int[] calls = {0};
+      storage.setDirtyCallback(() -> calls[0]++);
+      assertTrue(storage.addWarp(SPAWN));
+      assertTrue(storage.removeWarp(SPAWN));
+      assertEquals(2, calls[0]);
    }
 
    @Test

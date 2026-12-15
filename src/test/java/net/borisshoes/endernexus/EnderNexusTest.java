@@ -2,6 +2,7 @@ package net.borisshoes.endernexus;
 
 import net.borisshoes.borislib.config.ConfigManager;
 import net.borisshoes.endernexus.EnderNexus.TPType;
+import net.borisshoes.endernexus.EnderNexus.Teleport;
 import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
 import org.junit.jupiter.api.AfterEach;
@@ -13,10 +14,14 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class EnderNexusTest {
+   private static final UUID ALICE = UUID.fromString("0f1e2d3c-4b5a-4968-8776-655443322110");
+   private static final UUID BOB = UUID.fromString("11223344-5566-4778-8899-aabbccddeeff");
+
    @TempDir
    Path tempDir;
 
@@ -29,6 +34,7 @@ class EnderNexusTest {
    @AfterEach
    void tearDown(){
       EnderNexus.CONFIG = null;
+      EnderNexus.RECENT_TELEPORTS.clear();
    }
 
    private void loadConfig(String... lines) throws IOException{
@@ -47,17 +53,43 @@ class EnderNexusTest {
    }
 
    @Test
-   void remainingSecondsAreRoundedDown(){
-      assertEquals(89, EnderNexus.cooldownSecondsLeft(5_000, 90.0, 5_001));
-      // Pins current behaviour: in the last second of a cooldown the message says 0 seconds
-      assertEquals(0, EnderNexus.cooldownSecondsLeft(5_000, 90.0, 94_999));
+   void remainingSecondsAreRoundedUp(){
+      assertEquals(90, EnderNexus.cooldownSecondsLeft(5_000, 90.0, 5_001));
+      assertEquals(89, EnderNexus.cooldownSecondsLeft(5_000, 90.0, 6_000));
+      // The last second of a cooldown says 1 second, not 0
+      assertEquals(1, EnderNexus.cooldownSecondsLeft(5_000, 90.0, 94_999));
    }
 
    @Test
    void fractionalCooldownsAreCountedInMilliseconds(){
-      assertEquals(1, EnderNexus.cooldownSecondsLeft(0, 1.5, 0));
-      assertEquals(0, EnderNexus.cooldownSecondsLeft(0, 1.5, 1_499));
+      assertEquals(2, EnderNexus.cooldownSecondsLeft(0, 1.5, 0));
+      assertEquals(1, EnderNexus.cooldownSecondsLeft(0, 1.5, 1_499));
       assertEquals(-1, EnderNexus.cooldownSecondsLeft(0, 1.5, 1_500));
+   }
+
+   @Test
+   void cooldownsArePerPlayerAndTeleportType() throws IOException{
+      loadConfig("homesCooldown = 10", "tpaCooldown = 20");
+      EnderNexus.recordTeleport(ALICE, TPType.HOME, 0);
+      assertEquals(10, EnderNexus.cooldownLeft(ALICE, TPType.HOME, 0));
+      assertEquals(1, EnderNexus.cooldownLeft(ALICE, TPType.HOME, 9_999));
+      assertEquals(-1, EnderNexus.cooldownLeft(ALICE, TPType.HOME, 10_000));
+      assertEquals(-1, EnderNexus.cooldownLeft(ALICE, TPType.TPA, 0));
+      assertEquals(-1, EnderNexus.cooldownLeft(BOB, TPType.HOME, 0));
+   }
+
+   @Test
+   void teleportsAreForgottenOnceTheirCooldownHasRunOut() throws IOException{
+      loadConfig("homesCooldown = 10", "tpaCooldown = 20");
+      EnderNexus.recordTeleport(ALICE, TPType.HOME, 0);
+      EnderNexus.recordTeleport(BOB, TPType.TPA, 0);
+      assertEquals(2, EnderNexus.RECENT_TELEPORTS.size());
+      // A check after Alice's 10 second home cooldown drops her teleport, Bob's 20 second one is still running
+      assertEquals(-1, EnderNexus.cooldownLeft(BOB, TPType.HOME, 15_000));
+      assertEquals(List.of(new Teleport(BOB, TPType.TPA, 0)), EnderNexus.RECENT_TELEPORTS);
+      // Recording a teleport prunes as well
+      EnderNexus.recordTeleport(ALICE, TPType.HOME, 25_000);
+      assertEquals(List.of(new Teleport(ALICE, TPType.HOME, 25_000)), EnderNexus.RECENT_TELEPORTS);
    }
 
    @Test

@@ -29,7 +29,6 @@ import org.jetbrains.annotations.Nullable;
 import java.util.function.Supplier;
 
 import static net.borisshoes.endernexus.EnderNexus.CONFIG;
-import static net.borisshoes.endernexus.EnderNexus.RECENT_TELEPORTS;
 
 public class TeleportTimer extends TickTimerCallback {
    
@@ -65,7 +64,7 @@ public class TeleportTimer extends TickTimerCallback {
             player.sendSystemMessage(Component.translatable("text.endernexus.teleporting").withStyle(ChatFormatting.LIGHT_PURPLE), true);
          }
          player.teleport(tpTarget);
-         RECENT_TELEPORTS.add(new EnderNexus.Teleport(player, type, System.currentTimeMillis()));
+         EnderNexus.recordTeleport(player.getUUID(), type, System.currentTimeMillis());
          if(CONFIG.getBoolean(EnderNexusRegistry.PARTICLES_ENABLED))
             teleportParticles(tpTarget.newLevel(), tpTarget.position(), 0);
          if(CONFIG.getBoolean(EnderNexusRegistry.SOUND_ENABLED))

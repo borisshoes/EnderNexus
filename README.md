@@ -153,8 +153,6 @@ Ender Nexus uses Fabric API's permission API for command permissions, so it work
 | `endernexus.delwarp` | `GAMEMASTERS` | Delete a warp with `/delwarp` |
 | `endernexus.cleanse` | `GAMEMASTERS` | Cancel every charging teleport with `/endernexus cleanse` |
 
-`/endernexus cleanse` is part of the `/endernexus` config command, so it also needs `endernexus.config`.
-
 ### Config Commands
 | Node | Default | Description |
 |------|---------|-------------|

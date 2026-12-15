@@ -2,6 +2,7 @@ package net.borisshoes.endernexus.storage;
 
 import net.borisshoes.endernexus.Destination;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.level.storage.TagValueInput;
 import net.minecraft.world.phys.Vec2;
@@ -49,6 +50,29 @@ class HomesStorageTest {
    void homesSurviveWriteAndRead(){
       assertEquals(Set.of(MAIN, MINE, BASTION), read(write(storageWith(MAIN, MINE, BASTION))).getHomes());
       assertTrue(read(write(new HomesStorage(PLAYER))).getHomes().isEmpty());
+   }
+
+   @Test
+   void aHomeThatFailsToDecodeIsKeptOnSave(){
+      CompoundTag tag = write(storageWith(MAIN, MINE));
+      CompoundTag broken = new CompoundTag();
+      broken.putString("name", "broken");
+      tag.getListOrEmpty("homes").add(broken);
+      HomesStorage loaded = read(tag);
+      assertEquals(Set.of(MAIN, MINE), loaded.getHomes());
+      ListTag saved = write(loaded).getListOrEmpty("homes");
+      assertEquals(3, saved.size());
+      assertTrue(saved.contains(broken));
+   }
+
+   @Test
+   void changesMarkTheStorageDirty(){
+      HomesStorage storage = new HomesStorage(PLAYER);
+      int[] calls = {0};
+      storage.setDirtyCallback(() -> calls[0]++);
+      assertTrue(storage.addHome(MAIN));
+      assertTrue(storage.removeHome(MAIN));
+      assertEquals(2, calls[0]);
    }
 
    @Test

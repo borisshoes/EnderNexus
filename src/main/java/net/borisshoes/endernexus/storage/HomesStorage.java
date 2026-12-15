@@ -7,10 +7,14 @@ import net.borisshoes.endernexus.Destination;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtOps;
+import net.minecraft.nbt.Tag;
 import net.minecraft.resources.Identifier;
+import net.minecraft.util.ExtraCodecs;
 import net.minecraft.world.level.storage.ValueInput;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
@@ -22,17 +26,28 @@ public class HomesStorage implements StorableData {
    
    public final Set<Destination> homes = new HashSet<>();
    public final UUID playerID;
+   private final List<Tag> undecodableHomes = new ArrayList<>();
+   private Runnable dirtyCallback = () -> {};
    
    public HomesStorage(UUID playerID){
       this.playerID = playerID;
    }
    
    @Override
+   public void setDirtyCallback(Runnable callback){
+      this.dirtyCallback = callback;
+   }
+   
+   @Override
+   public void markDirty(){
+      dirtyCallback.run();
+   }
+   
+   @Override
    public void read(ValueInput view){
       homes.clear();
-      for(Destination dest : view.listOrEmpty("homes", Destination.CODEC)){
-         homes.add(dest);
-      }
+      undecodableHomes.clear();
+      Destination.decodeAll(view.listOrEmpty("homes", ExtraCodecs.NBT), homes, undecodableHomes, "home of " + playerID);
    }
    
    @Override
@@ -40,6 +55,9 @@ public class HomesStorage implements StorableData {
       ListTag homesList = new ListTag();
       for(Destination home : homes){
          Destination.CODEC.encodeStart(NbtOps.INSTANCE, home).result().ifPresent(homesList::add);
+      }
+      for(Tag undecodable : undecodableHomes){
+         homesList.add(undecodable.copy());
       }
       tag.put("homes", homesList);
    }

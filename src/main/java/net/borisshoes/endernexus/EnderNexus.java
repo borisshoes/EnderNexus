@@ -1,10 +1,14 @@
 package net.borisshoes.endernexus;
 
+import com.mojang.brigadier.Command;
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.builder.ArgumentBuilder;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.suggestion.Suggestions;
 import com.mojang.brigadier.suggestion.SuggestionsBuilder;
+import com.mojang.brigadier.tree.CommandNode;
 import com.mojang.datafixers.DataFixer;
 import net.borisshoes.borislib.BorisLib;
 import net.borisshoes.borislib.config.ConfigManager;
@@ -16,6 +20,7 @@ import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+import net.fabricmc.fabric.api.permission.v1.PermissionContextOwner;
 import net.fabricmc.fabric.api.permission.v1.PermissionPredicates;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.ChatFormatting;
@@ -51,6 +56,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -87,7 +93,10 @@ public class EnderNexus implements ModInitializer {
    }
    
    void registerCommands(CommandDispatcher<CommandSourceStack> dispatcher, CommandBuildContext registryAccess, Commands.CommandSelection registrationEnvironment){
-      dispatcher.register(EnderNexus.CONFIG.generateCommand("endernexus", ""));
+      dispatcher.register(withCleanse(EnderNexus.CONFIG.generateCommand("endernexus", ""))
+            .then(literal("cleanse")
+                  .requires(PermissionPredicates.require(Identifier.fromNamespaceAndPath(MOD_ID, "cleanse"), PermissionLevel.GAMEMASTERS))
+                  .executes(this::cleanse)));
       
       dispatcher.register(literal("spawntp")
             .requires(PermissionPredicates.require(Identifier.fromNamespaceAndPath(MOD_ID, "spawntp"), PermissionLevel.ALL))
@@ -170,11 +179,40 @@ public class EnderNexus implements ModInitializer {
             .then(argument("target", EntityArgument.player()).suggests(SuggestionProviders.serverOnly((server, ctx, builder) -> getTpaSenderSuggestions(ctx, builder)))
                   .executes(ctx -> tpaCancel(ctx, getPlayer(ctx, "target"))))
             .executes(ctx -> tpaCancel(ctx, null)));
-      
-      dispatcher.register(literal("endernexus")
-            .then(literal("cleanse")
-                  .requires(PermissionPredicates.require(Identifier.fromNamespaceAndPath(MOD_ID, "cleanse"), PermissionLevel.GAMEMASTERS))
-                  .executes(this::cleanse)));
+   }
+   
+   /**
+    * BorisLib's config command puts endernexus.config on its root, which would lock /endernexus cleanse behind it too.
+    * Rebuilds the root so that either endernexus.config or endernexus.cleanse opens it, and moves the config check
+    * down onto the root's own command and every generated subcommand, so those still need exactly what they did.
+    */
+   @SuppressWarnings("unchecked")
+   static LiteralArgumentBuilder<CommandSourceStack> withCleanse(LiteralArgumentBuilder<CommandSourceStack> configCommand){
+      Identifier configNode = Identifier.fromNamespaceAndPath(MOD_ID, "config");
+      Identifier cleanseNode = Identifier.fromNamespaceAndPath(MOD_ID, "cleanse");
+      LiteralArgumentBuilder<CommandSourceStack> root = literal(configCommand.getLiteral())
+            .requires(PermissionPredicates.custom(ctx -> ctx.checkPermission(configNode, PermissionLevel.GAMEMASTERS) || ctx.checkPermission(cleanseNode, PermissionLevel.GAMEMASTERS), false));
+      Command<CommandSourceStack> listConfig = configCommand.getCommand();
+      if(listConfig != null){
+         root.executes(ctx -> {
+            if(!ctx.getSource().checkPermission(configNode, PermissionLevel.GAMEMASTERS)){
+               ctx.getSource().sendFailure(Component.translatable("text.endernexus.no_permission").withStyle(ChatFormatting.RED));
+               return -1;
+            }
+            return listConfig.run(ctx);
+         });
+      }
+      for(CommandNode<CommandSourceStack> child : configCommand.getArguments()){
+         // The generated requirements are Fabric permission checks (or Brigadier's always-true default), which take any permission context
+         Predicate<PermissionContextOwner> own = (Predicate<PermissionContextOwner>) (Predicate<?>) child.getRequirement();
+         ArgumentBuilder<CommandSourceStack, ?> copy = child.createBuilder()
+               .requires(PermissionPredicates.custom(ctx -> ctx.checkPermission(configNode, PermissionLevel.GAMEMASTERS) && own.test(ctx), false));
+         for(CommandNode<CommandSourceStack> grandchild : child.getChildren()){
+            copy.then(grandchild);
+         }
+         root.then(copy);
+      }
+      return root;
    }
    
    public static List<RequestTimer> getRequests(){
@@ -234,12 +272,16 @@ public class EnderNexus implements ModInitializer {
    }
    
    private CompletableFuture<Suggestions> getTpaTargetSuggestions(CommandContext<? extends SuggestionContext> context, SuggestionsBuilder builder){
-      List<String> activeTargets = getRequests().stream().map(tpaRequest -> tpaRequest.tFrom().getName().getString()).collect(Collectors.toList());
+      if(!(context.getSource().entity() instanceof ServerPlayer player)) return filterSuggestionsByInput(builder, new ArrayList<>());
+      List<String> activeTargets = getRequests().stream().filter(tpaRequest -> tpaRequest.tTo().getUUID().equals(player.getUUID()))
+            .map(tpaRequest -> tpaRequest.tFrom().getName().getString()).collect(Collectors.toList());
       return filterSuggestionsByInput(builder, activeTargets);
    }
    
    private CompletableFuture<Suggestions> getTpaSenderSuggestions(CommandContext<? extends SuggestionContext> context, SuggestionsBuilder builder){
-      List<String> activeTargets = getRequests().stream().map(TPARequest -> TPARequest.tTo().getName().getString()).collect(Collectors.toList());
+      if(!(context.getSource().entity() instanceof ServerPlayer player)) return filterSuggestionsByInput(builder, new ArrayList<>());
+      List<String> activeTargets = getRequests().stream().filter(TPARequest -> TPARequest.tFrom().getUUID().equals(player.getUUID()))
+            .map(TPARequest -> TPARequest.tTo().getName().getString()).collect(Collectors.toList());
       return filterSuggestionsByInput(builder, activeTargets);
    }
    
@@ -288,7 +330,10 @@ public class EnderNexus implements ModInitializer {
          return -1;
       }
       
-      if(checkCooldown(TPType.TPA, tFrom)) return -1;
+      // The player who would be teleported has to be off their TPA cooldown: the sender for /tpa, the target for /tpahere
+      if(tpahere){
+         if(checkTPAHereCooldown(tTo, tFrom)) return -1;
+      }else if(checkCooldown(TPType.TPA, tFrom)) return -1;
       if(activeChannels(tFrom)) return -1;
       
       RequestTimer tpa = new RequestTimer(tFrom, tTo, tpahere);
@@ -320,7 +365,7 @@ public class EnderNexus implements ModInitializer {
       
       tTo.sendSystemMessage(
             Component.translatable(tpahere ? "text.endernexus.requested_tpahere_to" : "text.endernexus.requested_tpa_to",
-                  tFrom.getName().getString().formatted(ChatFormatting.AQUA),
+                  Component.literal(tFrom.getName().getString()).withStyle(ChatFormatting.AQUA),
                   Component.literal("/tpaaccept [<player>]").withStyle(s ->
                         s.withClickEvent(new ClickEvent.RunCommand("/tpaaccept " + tFrom.getName().getString()))
                               .withHoverEvent(new HoverEvent.ShowText(Component.literal("/tpaaccept " + tFrom.getName().getString())))
@@ -816,35 +861,51 @@ public class EnderNexus implements ModInitializer {
    }
    
    private boolean checkCooldown(TPType type, ServerPlayer player){
-      for(Teleport tp : RECENT_TELEPORTS){
-         if(!tp.player.getStringUUID().equals(player.getStringUUID())) continue;
-         if(tp.type != type) continue;
-         int remaining = cooldownSecondsLeft(tp.timestamp, readConfigCooldown(type), System.currentTimeMillis());
-         if(remaining >= 0){
-            player.sendSystemMessage(Component.translatable("text.endernexus.cannot_teleport_for", type.label, remaining).withStyle(ChatFormatting.RED), false);
-            return true;
-         }
+      int remaining = cooldownLeft(player.getUUID(), type, System.currentTimeMillis());
+      if(remaining >= 0){
+         player.sendSystemMessage(Component.translatable("text.endernexus.cannot_teleport_for", type.label, remaining).withStyle(ChatFormatting.RED), false);
+         return true;
       }
       return false;
    }
    
-   // Whole seconds left of a cooldown that started at timestamp, or -1 once it has run out
+   // Whole seconds left of a cooldown that started at timestamp, rounded up, or -1 once it has run out
    static int cooldownSecondsLeft(long timestamp, double cooldownSeconds, long now){
       if(now - timestamp < cooldownSeconds * 1000L){
-         return (int) (((cooldownSeconds * 1000L) - (now - timestamp)) / 1000);
+         return (int) Math.ceil(((cooldownSeconds * 1000L) - (now - timestamp)) / 1000.0);
       }
       return -1;
    }
    
-   private boolean checkTPAHereCooldown(ServerPlayer tFrom, ServerPlayer tTo){
+   // Remembers a finished teleport for the player's cooldown
+   public static void recordTeleport(UUID player, TPType type, long now){
+      pruneRecentTeleports(now);
+      RECENT_TELEPORTS.add(new Teleport(player, type, now));
+   }
+   
+   // Seconds left of the player's cooldown for this type of teleport, or -1 if they are not on one
+   static int cooldownLeft(UUID player, TPType type, long now){
+      pruneRecentTeleports(now);
       for(Teleport tp : RECENT_TELEPORTS){
-         if(!tp.player.getStringUUID().equals(tFrom.getStringUUID())) continue;
-         if(tp.type != TPType.TPA) continue;
-         if(System.currentTimeMillis() - tp.timestamp < readConfigCooldown(TPType.TPA) * 1000L){
-            int remaining = (int) (((readConfigCooldown(TPType.TPA) * 1000L) - (System.currentTimeMillis() - tp.timestamp)) / 1000);
-            tTo.sendSystemMessage(Component.translatable("text.endernexus.cannot_tpa_for", TPType.TPA.label, remaining).withStyle(ChatFormatting.RED), false);
-            return true;
-         }
+         if(!tp.player.equals(player)) continue;
+         if(tp.type != type) continue;
+         int remaining = cooldownSecondsLeft(tp.timestamp, readConfigCooldown(type), now);
+         if(remaining >= 0) return remaining;
+      }
+      return -1;
+   }
+   
+   // Drops the teleports whose cooldown has run out, as they can no longer hold anyone back
+   private static void pruneRecentTeleports(long now){
+      RECENT_TELEPORTS.removeIf(tp -> cooldownSecondsLeft(tp.timestamp, readConfigCooldown(tp.type), now) < 0);
+   }
+   
+   // For /tpahere: the target is the one teleported, so their TPA cooldown is checked and the requester is told
+   private boolean checkTPAHereCooldown(ServerPlayer teleported, ServerPlayer requester){
+      int remaining = cooldownLeft(teleported.getUUID(), TPType.TPA, System.currentTimeMillis());
+      if(remaining >= 0){
+         requester.sendSystemMessage(Component.translatable("text.endernexus.cannot_tpa_for", TPType.TPA.label, remaining).withStyle(ChatFormatting.RED), false);
+         return true;
       }
       return false;
    }
@@ -894,7 +955,7 @@ public class EnderNexus implements ModInitializer {
       ACCEPT, DENY, CANCEL
    }
    
-   public record Teleport(ServerPlayer player, TPType type, long timestamp) {
+   public record Teleport(UUID player, TPType type, long timestamp) {
    }
    
    private RequestTimer getTPARequest(ServerPlayer tFrom, ServerPlayer tTo, TPAAction action){
