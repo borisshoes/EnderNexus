@@ -19,7 +19,7 @@ public class RequestTimer extends GenericTimer {
    
    public RequestTimer(ServerPlayer tFrom, ServerPlayer tTo, boolean tpahere){
       super(
-            (int) EnderNexus.CONFIG.getDouble(EnderNexusRegistry.TPA_TIMEOUT) * 20,
+            (int) (EnderNexus.CONFIG.getDouble(EnderNexusRegistry.TPA_TIMEOUT) * 20),
             new TimerTask() {
                @Override
                public void run(){

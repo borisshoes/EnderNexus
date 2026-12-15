@@ -1,12 +1,11 @@
 package net.borisshoes.endernexus;
 
-import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.suggestion.Suggestions;
 import com.mojang.brigadier.suggestion.SuggestionsBuilder;
 import com.mojang.datafixers.DataFixer;
-import me.lucko.fabric.api.permissions.v0.Permissions;
 import net.borisshoes.borislib.BorisLib;
 import net.borisshoes.borislib.config.ConfigManager;
 import net.borisshoes.borislib.datastorage.DataAccess;
@@ -17,16 +16,23 @@ import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+import net.fabricmc.fabric.api.permission.v1.PermissionPredicates;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.ChatFormatting;
+import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.EntityArgument;
+import net.minecraft.commands.arguments.StringArgument;
+import net.minecraft.commands.suggestions.SuggestionContext;
+import net.minecraft.commands.suggestions.SuggestionProviders;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.bossevents.CustomBossEvents;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -49,12 +55,12 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import static com.mojang.brigadier.arguments.StringArgumentType.word;
 import static net.borisshoes.borislib.BorisLib.SERVER_TIMER_CALLBACKS;
 import static net.borisshoes.endernexus.EnderNexusRegistry.CONFIG_SETTINGS;
 import static net.minecraft.commands.Commands.argument;
 import static net.minecraft.commands.Commands.literal;
 import static net.minecraft.commands.arguments.EntityArgument.getPlayer;
+import static net.minecraft.commands.arguments.StringArgument.word;
 
 public class EnderNexus implements ModInitializer {
    
@@ -73,100 +79,102 @@ public class EnderNexus implements ModInitializer {
       
       hasCarpet = FabricLoader.getInstance().isModLoaded("carpet");
       
-      CONFIG = new ConfigManager(MOD_ID, "Ancestral Archetypes", CONFIG_NAME, CONFIG_SETTINGS);
+      CONFIG = new ConfigManager(MOD_ID, "Ender Nexus", CONFIG_NAME, CONFIG_SETTINGS);
       
       ServerLifecycleEvents.SERVER_STOPPING.register(WarpsStorage::onServerStopping);
       
-      CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, registrationEnvironment) -> {
-         dispatcher.register(EnderNexus.CONFIG.generateCommand("endernexus", ""));
-         
-         dispatcher.register(literal("spawntp")
-               .requires(Permissions.require(MOD_ID + ".spawntp", PermissionLevel.ALL))
+      CommandRegistrationCallback.EVENT.register(this::registerCommands);
+   }
+   
+   void registerCommands(CommandDispatcher<CommandSourceStack> dispatcher, CommandBuildContext registryAccess, Commands.CommandSelection registrationEnvironment){
+      dispatcher.register(EnderNexus.CONFIG.generateCommand("endernexus", ""));
+      
+      dispatcher.register(literal("spawntp")
+            .requires(PermissionPredicates.require(Identifier.fromNamespaceAndPath(MOD_ID, "spawntp"), PermissionLevel.ALL))
+            .executes(this::spawnTp));
+      
+      if(!hasCarpet){
+         dispatcher.register(literal("spawn")
+               .requires(PermissionPredicates.require(Identifier.fromNamespaceAndPath(MOD_ID, "spawntp"), PermissionLevel.ALL))
                .executes(this::spawnTp));
-         
-         if(!hasCarpet){
-            dispatcher.register(literal("spawn")
-                  .requires(Permissions.require(MOD_ID + ".spawntp", PermissionLevel.ALL))
-                  .executes(this::spawnTp));
-         }
-         
-         dispatcher.register(literal("tpinterrupt")
-               .requires(Permissions.require(MOD_ID + ".tpinterrupt", PermissionLevel.ALL))
-               .executes(this::interruptTp));
-         
-         dispatcher.register(literal("rtp")
-               .requires(Permissions.require(MOD_ID + ".rtp", PermissionLevel.ALL))
-               .executes(this::randomTp));
-         
-         dispatcher.register(literal("randomtp")
-               .requires(Permissions.require(MOD_ID + ".rtp", PermissionLevel.ALL))
-               .executes(this::randomTp));
-         
-         dispatcher.register(literal("sethome")
-               .requires(Permissions.require(MOD_ID + ".sethome", PermissionLevel.ALL))
-               .executes(ctx -> setHome(ctx, null))
-               .then(argument("name", word())
-                     .executes(ctx -> setHome(ctx, StringArgumentType.getString(ctx, "name")))));
-         
-         dispatcher.register(literal("delhome")
-               .requires(Permissions.require(MOD_ID + ".delhome", PermissionLevel.ALL))
-               .executes(ctx -> delHome(ctx, null))
-               .then(argument("name", word()).suggests(this::getHomeSuggestions)
-                     .executes(ctx -> delHome(ctx, StringArgumentType.getString(ctx, "name")))));
-         
-         dispatcher.register(literal("home")
-               .requires(Permissions.require(MOD_ID + ".home", PermissionLevel.ALL))
-               .executes(ctx -> homeTp(ctx, null))
-               .then(argument("name", word()).suggests(this::getHomeSuggestions)
-                     .executes(ctx -> homeTp(ctx, StringArgumentType.getString(ctx, "name")))));
-         
-         
-         dispatcher.register(literal("setwarp")
-               .requires(Permissions.require(MOD_ID + ".setwarp", PermissionLevel.GAMEMASTERS))
-               .then(argument("name", word())
-                     .executes(ctx -> setWarp(ctx, StringArgumentType.getString(ctx, "name")))));
-         
-         dispatcher.register(literal("delwarp")
-               .requires(Permissions.require(MOD_ID + ".delwarp", PermissionLevel.GAMEMASTERS))
-               .then(argument("name", word()).suggests(this::getWarpSuggestions)
-                     .executes(ctx -> delWarp(ctx, StringArgumentType.getString(ctx, "name")))));
-         
-         dispatcher.register(literal("warp")
-               .requires(Permissions.require(MOD_ID + ".warp", PermissionLevel.ALL))
-               .then(argument("name", word()).suggests(this::getWarpSuggestions)
-                     .executes(ctx -> warpTp(ctx, StringArgumentType.getString(ctx, "name")))));
-         
-         
-         dispatcher.register(literal("tpa")
-               .requires(Permissions.require(MOD_ID + ".tpa", PermissionLevel.ALL))
-               .then(argument("target", EntityArgument.player()).suggests(this::getTpaInitSuggestions)
-                     .executes(ctx -> tpaInit(ctx, getPlayer(ctx, "target"), false))));
-         
-         dispatcher.register(literal("tpahere")
-               .requires(Permissions.require(MOD_ID + ".tpahere", PermissionLevel.ALL))
-               .then(argument("target", EntityArgument.player()).suggests(this::getTpaInitSuggestions)
-                     .executes(ctx -> tpaInit(ctx, getPlayer(ctx, "target"), true))));
-         
-         dispatcher.register(literal("tpaaccept")
-               .then(argument("target", EntityArgument.player()).suggests(this::getTpaTargetSuggestions)
-                     .executes(ctx -> tpaAccept(ctx, getPlayer(ctx, "target"))))
-               .executes(ctx -> tpaAccept(ctx, null)));
-         
-         dispatcher.register(literal("tpadeny")
-               .then(argument("target", EntityArgument.player()).suggests(this::getTpaTargetSuggestions)
-                     .executes(ctx -> tpaDeny(ctx, getPlayer(ctx, "target"))))
-               .executes(ctx -> tpaDeny(ctx, null)));
-         
-         dispatcher.register(literal("tpacancel")
-               .then(argument("target", EntityArgument.player()).suggests(this::getTpaSenderSuggestions)
-                     .executes(ctx -> tpaCancel(ctx, getPlayer(ctx, "target"))))
-               .executes(ctx -> tpaCancel(ctx, null)));
-         
-         dispatcher.register(literal("endernexus")
-               .then(literal("cleanse")
-                     .requires(Permissions.require(MOD_ID + ".cleanse", PermissionLevel.GAMEMASTERS))
-                     .executes(this::cleanse)));
-      });
+      }
+      
+      dispatcher.register(literal("tpinterrupt")
+            .requires(PermissionPredicates.require(Identifier.fromNamespaceAndPath(MOD_ID, "tpinterrupt"), PermissionLevel.ALL))
+            .executes(this::interruptTp));
+      
+      dispatcher.register(literal("rtp")
+            .requires(PermissionPredicates.require(Identifier.fromNamespaceAndPath(MOD_ID, "rtp"), PermissionLevel.ALL))
+            .executes(this::randomTp));
+      
+      dispatcher.register(literal("randomtp")
+            .requires(PermissionPredicates.require(Identifier.fromNamespaceAndPath(MOD_ID, "rtp"), PermissionLevel.ALL))
+            .executes(this::randomTp));
+      
+      dispatcher.register(literal("sethome")
+            .requires(PermissionPredicates.require(Identifier.fromNamespaceAndPath(MOD_ID, "sethome"), PermissionLevel.ALL))
+            .executes(ctx -> setHome(ctx, null))
+            .then(argument("name", word())
+                  .executes(ctx -> setHome(ctx, StringArgument.getString(ctx, "name")))));
+      
+      dispatcher.register(literal("delhome")
+            .requires(PermissionPredicates.require(Identifier.fromNamespaceAndPath(MOD_ID, "delhome"), PermissionLevel.ALL))
+            .executes(ctx -> delHome(ctx, null))
+            .then(argument("name", word()).suggests(SuggestionProviders.serverOnly((server, ctx, builder) -> getHomeSuggestions(ctx, builder)))
+                  .executes(ctx -> delHome(ctx, StringArgument.getString(ctx, "name")))));
+      
+      dispatcher.register(literal("home")
+            .requires(PermissionPredicates.require(Identifier.fromNamespaceAndPath(MOD_ID, "home"), PermissionLevel.ALL))
+            .executes(ctx -> homeTp(ctx, null))
+            .then(argument("name", word()).suggests(SuggestionProviders.serverOnly((server, ctx, builder) -> getHomeSuggestions(ctx, builder)))
+                  .executes(ctx -> homeTp(ctx, StringArgument.getString(ctx, "name")))));
+      
+      
+      dispatcher.register(literal("setwarp")
+            .requires(PermissionPredicates.require(Identifier.fromNamespaceAndPath(MOD_ID, "setwarp"), PermissionLevel.GAMEMASTERS))
+            .then(argument("name", word())
+                  .executes(ctx -> setWarp(ctx, StringArgument.getString(ctx, "name")))));
+      
+      dispatcher.register(literal("delwarp")
+            .requires(PermissionPredicates.require(Identifier.fromNamespaceAndPath(MOD_ID, "delwarp"), PermissionLevel.GAMEMASTERS))
+            .then(argument("name", word()).suggests(SuggestionProviders.serverOnly((server, ctx, builder) -> getWarpSuggestions(ctx, builder)))
+                  .executes(ctx -> delWarp(ctx, StringArgument.getString(ctx, "name")))));
+      
+      dispatcher.register(literal("warp")
+            .requires(PermissionPredicates.require(Identifier.fromNamespaceAndPath(MOD_ID, "warp"), PermissionLevel.ALL))
+            .then(argument("name", word()).suggests(SuggestionProviders.serverOnly((server, ctx, builder) -> getWarpSuggestions(ctx, builder)))
+                  .executes(ctx -> warpTp(ctx, StringArgument.getString(ctx, "name")))));
+      
+      
+      dispatcher.register(literal("tpa")
+            .requires(PermissionPredicates.require(Identifier.fromNamespaceAndPath(MOD_ID, "tpa"), PermissionLevel.ALL))
+            .then(argument("target", EntityArgument.player()).suggests(SuggestionProviders.serverOnly((server, ctx, builder) -> getTpaInitSuggestions(ctx, builder)))
+                  .executes(ctx -> tpaInit(ctx, getPlayer(ctx, "target"), false))));
+      
+      dispatcher.register(literal("tpahere")
+            .requires(PermissionPredicates.require(Identifier.fromNamespaceAndPath(MOD_ID, "tpahere"), PermissionLevel.ALL))
+            .then(argument("target", EntityArgument.player()).suggests(SuggestionProviders.serverOnly((server, ctx, builder) -> getTpaInitSuggestions(ctx, builder)))
+                  .executes(ctx -> tpaInit(ctx, getPlayer(ctx, "target"), true))));
+      
+      dispatcher.register(literal("tpaaccept")
+            .then(argument("target", EntityArgument.player()).suggests(SuggestionProviders.serverOnly((server, ctx, builder) -> getTpaTargetSuggestions(ctx, builder)))
+                  .executes(ctx -> tpaAccept(ctx, getPlayer(ctx, "target"))))
+            .executes(ctx -> tpaAccept(ctx, null)));
+      
+      dispatcher.register(literal("tpadeny")
+            .then(argument("target", EntityArgument.player()).suggests(SuggestionProviders.serverOnly((server, ctx, builder) -> getTpaTargetSuggestions(ctx, builder)))
+                  .executes(ctx -> tpaDeny(ctx, getPlayer(ctx, "target"))))
+            .executes(ctx -> tpaDeny(ctx, null)));
+      
+      dispatcher.register(literal("tpacancel")
+            .then(argument("target", EntityArgument.player()).suggests(SuggestionProviders.serverOnly((server, ctx, builder) -> getTpaSenderSuggestions(ctx, builder)))
+                  .executes(ctx -> tpaCancel(ctx, getPlayer(ctx, "target"))))
+            .executes(ctx -> tpaCancel(ctx, null)));
+      
+      dispatcher.register(literal("endernexus")
+            .then(literal("cleanse")
+                  .requires(PermissionPredicates.require(Identifier.fromNamespaceAndPath(MOD_ID, "cleanse"), PermissionLevel.GAMEMASTERS))
+                  .executes(this::cleanse)));
    }
    
    public static List<RequestTimer> getRequests(){
@@ -197,40 +205,40 @@ public class EnderNexus implements ModInitializer {
       return builder.buildFuture();
    }
    
-   private CompletableFuture<Suggestions> getHomeSuggestions(CommandContext<CommandSourceStack> ctx, SuggestionsBuilder builder){
-      if(ctx.getSource().isPlayer()){
-         ServerPlayer player = ctx.getSource().getPlayer();
+   private CompletableFuture<Suggestions> getHomeSuggestions(CommandContext<? extends SuggestionContext> ctx, SuggestionsBuilder builder){
+      if(ctx.getSource().entity() instanceof ServerPlayer player){
          List<String> homeOptions = DataAccess.getPlayer(player.getUUID(), HomesStorage.KEY).getHomes().stream().map(Destination::getName).toList();
          return filterSuggestionsByInput(builder, homeOptions);
       }
       return filterSuggestionsByInput(builder, new ArrayList<>());
    }
    
-   private CompletableFuture<Suggestions> getWarpSuggestions(CommandContext<CommandSourceStack> ctx, SuggestionsBuilder builder){
+   private CompletableFuture<Suggestions> getWarpSuggestions(CommandContext<? extends SuggestionContext> ctx, SuggestionsBuilder builder){
       List<String> warpOptions = DataAccess.getGlobal(WarpsStorage.KEY).getWarps().stream().map(Destination::getName).toList();
       return filterSuggestionsByInput(builder, warpOptions);
    }
    
-   private CompletableFuture<Suggestions> getTpaInitSuggestions(CommandContext<CommandSourceStack> context, SuggestionsBuilder builder){
-      CommandSourceStack scs = context.getSource();
+   private CompletableFuture<Suggestions> getTpaInitSuggestions(CommandContext<? extends SuggestionContext> context, SuggestionsBuilder builder){
+      SuggestionContext source = context.getSource();
+      String sourceName = source.entity() != null ? source.entity().getPlainTextName() : "";
       List<RequestTimer> activeRequests = getRequests();
       
       List<String> activeTargets = Stream.concat(
             activeRequests.stream().map(requestTimer -> requestTimer.tTo().getName().getString()),
             activeRequests.stream().map(requestTimer -> requestTimer.tFrom().getName().getString())
       ).toList();
-      List<String> others = Arrays.stream(scs.getServer().getPlayerNames())
-            .filter(s -> !s.equals(scs.getTextName()) && !activeTargets.contains(s))
+      List<String> others = source.onlinePlayerNames().stream()
+            .filter(s -> !s.equals(sourceName) && !activeTargets.contains(s))
             .collect(Collectors.toList());
       return filterSuggestionsByInput(builder, others);
    }
    
-   private CompletableFuture<Suggestions> getTpaTargetSuggestions(CommandContext<CommandSourceStack> context, SuggestionsBuilder builder){
+   private CompletableFuture<Suggestions> getTpaTargetSuggestions(CommandContext<? extends SuggestionContext> context, SuggestionsBuilder builder){
       List<String> activeTargets = getRequests().stream().map(tpaRequest -> tpaRequest.tFrom().getName().getString()).collect(Collectors.toList());
       return filterSuggestionsByInput(builder, activeTargets);
    }
    
-   private CompletableFuture<Suggestions> getTpaSenderSuggestions(CommandContext<CommandSourceStack> context, SuggestionsBuilder builder){
+   private CompletableFuture<Suggestions> getTpaSenderSuggestions(CommandContext<? extends SuggestionContext> context, SuggestionsBuilder builder){
       List<String> activeTargets = getRequests().stream().map(TPARequest -> TPARequest.tTo().getName().getString()).collect(Collectors.toList());
       return filterSuggestionsByInput(builder, activeTargets);
    }
@@ -331,7 +339,7 @@ public class EnderNexus implements ModInitializer {
          ctx.getSource().sendFailure(Component.translatable("text.endernexus.teleports_need_player").withStyle(ChatFormatting.RED));
          return -1;
       }
-      if(!Permissions.check(ctx.getSource(), MOD_ID + ".tpaaccept", PermissionLevel.ALL)){
+      if(!ctx.getSource().checkPermission(Identifier.fromNamespaceAndPath(MOD_ID, "tpaaccept"), PermissionLevel.ALL)){
          ctx.getSource().sendFailure(Component.translatable("text.endernexus.no_permission").withStyle(ChatFormatting.RED));
          return -1;
       }
@@ -394,7 +402,7 @@ public class EnderNexus implements ModInitializer {
          ctx.getSource().sendFailure(Component.translatable("text.endernexus.teleports_need_player").withStyle(ChatFormatting.RED));
          return -1;
       }
-      if(!Permissions.check(ctx.getSource(), MOD_ID + ".tpadeny", PermissionLevel.ALL)){
+      if(!ctx.getSource().checkPermission(Identifier.fromNamespaceAndPath(MOD_ID, "tpadeny"), PermissionLevel.ALL)){
          ctx.getSource().sendFailure(Component.translatable("text.endernexus.no_permission").withStyle(ChatFormatting.RED));
          return -1;
       }
@@ -442,7 +450,7 @@ public class EnderNexus implements ModInitializer {
          ctx.getSource().sendFailure(Component.translatable("text.endernexus.teleports_need_player").withStyle(ChatFormatting.RED));
          return -1;
       }
-      if(!Permissions.check(ctx.getSource(), MOD_ID + ".tpacancel", PermissionLevel.ALL)){
+      if(!ctx.getSource().checkPermission(Identifier.fromNamespaceAndPath(MOD_ID, "tpacancel"), PermissionLevel.ALL)){
          ctx.getSource().sendFailure(Component.translatable("text.endernexus.no_permission").withStyle(ChatFormatting.RED));
          return -1;
       }
@@ -470,10 +478,10 @@ public class EnderNexus implements ModInitializer {
       RequestTimer tr = getTPARequest(tFrom, tTo, TPAAction.CANCEL);
       if(tr == null) return 1;
       if(!tr.isTPAhere() && !EnderNexus.CONFIG.getBoolean(EnderNexusRegistry.TPAS_ENABLED)){
-         tTo.sendSystemMessage(Component.translatable("text.endernexus.is_disabled", Component.translatable("text.endernexus.tpa")).withStyle(ChatFormatting.RED), false);
+         tFrom.sendSystemMessage(Component.translatable("text.endernexus.is_disabled", Component.translatable("text.endernexus.tpa")).withStyle(ChatFormatting.RED), false);
          return -1;
       }else if(tr.isTPAhere() && !EnderNexus.CONFIG.getBoolean(EnderNexusRegistry.TPAHERE_ENABLED)){
-         tTo.sendSystemMessage(Component.translatable("text.endernexus.is_disabled", Component.translatable("text.endernexus.tpahere")).withStyle(ChatFormatting.RED), false);
+         tFrom.sendSystemMessage(Component.translatable("text.endernexus.is_disabled", Component.translatable("text.endernexus.tpahere")).withStyle(ChatFormatting.RED), false);
          return -1;
       }
       
@@ -811,13 +819,21 @@ public class EnderNexus implements ModInitializer {
       for(Teleport tp : RECENT_TELEPORTS){
          if(!tp.player.getStringUUID().equals(player.getStringUUID())) continue;
          if(tp.type != type) continue;
-         if(System.currentTimeMillis() - tp.timestamp < readConfigCooldown(type) * 1000L){
-            int remaining = (int) (((readConfigCooldown(type) * 1000L) - (System.currentTimeMillis() - tp.timestamp)) / 1000);
+         int remaining = cooldownSecondsLeft(tp.timestamp, readConfigCooldown(type), System.currentTimeMillis());
+         if(remaining >= 0){
             player.sendSystemMessage(Component.translatable("text.endernexus.cannot_teleport_for", type.label, remaining).withStyle(ChatFormatting.RED), false);
             return true;
          }
       }
       return false;
+   }
+   
+   // Whole seconds left of a cooldown that started at timestamp, or -1 once it has run out
+   static int cooldownSecondsLeft(long timestamp, double cooldownSeconds, long now){
+      if(now - timestamp < cooldownSeconds * 1000L){
+         return (int) (((cooldownSeconds * 1000L) - (now - timestamp)) / 1000);
+      }
+      return -1;
    }
    
    private boolean checkTPAHereCooldown(ServerPlayer tFrom, ServerPlayer tTo){
